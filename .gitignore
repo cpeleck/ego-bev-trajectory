@@ -1,0 +1,8 @@
+# ignore dataset and virtual environment
+dataset/
+venv/
+*.pyc
+__pycache__/
+.DS_Store
+.idea/
+.vscode/
