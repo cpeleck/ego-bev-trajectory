@@ -1,58 +1,40 @@
-# Ego-Trajectory & BEV Mapping (Short README)
+# Ego-BEV Trajectory — README
 
-This project estimates the ego-vehicle trajectory in a bird’s-eye view (BEV) using a fixed traffic light as the world reference. It also overlays simple object detections (barrels and a moving golf cart) onto the BEV in both a static image and an animation.
+## Method
+**Inputs**
+- `dataset/bboxes_light.csv` — per-frame traffic-light bounding boxes (`frame_id, x_min, y_min, x_max, y_max`)  
+- `dataset/xyz/depth######.npz` — per-frame point clouds (per-pixel **(X,Y,Z,[...])** in camera coords)  
+- (optional) `dataset/rgb/left######.png` — left-camera RGB frames for simple object detection.
 
-## Data
-- dataset/bboxes_light.csv: Traffic light bounding boxes per frame.
-- dataset/xyz/*.npz: Per-frame 3D camera coordinates, shape (H, W, C), meters (we use the first three channels as X, Y, Z).
-- dataset/rgb/*.png: Left camera RGB frames.
+**Processing pipeline**
+1. Read the traffic-light bbox center `(u,v)` for each frame (robust CSV reader that accepts common header/format variants).  
+2. For each frame, load the corresponding `.npz` point cloud and sample a small patch around `(u,v)` (configurable `PATCH`) to average valid `(X,Y,Z)` samples — this gives a robust camera-space 3D point for the traffic light.  
+3. Convert to ego (car) ground position: car position relative to traffic light = `-p_cam`; drop Z to get ground-plane `(x,y)`; map signs so +X is forward and +Y is left.  
+4. Rotate all positions so the initial car→traffic-light vector aligns with +X (traffic light becomes the world origin `(0,0)`).  
+5. Post-process:
+   - Save raw BEV points (`trajectory_points.csv`).  
+   - Linearly interpolate missing frames → `trajectory_points_interpolated.csv`.  
+   - (Optional) detect barrels (color thresholding) and golf cart (frame differencing); map their centroids via the same depth sampling and smooth dynamic tracks with a small EMA.  
+6. Output static BEV plot `trajectory.png` and animated BEV `trajectory.mp4` (animation requires ffmpeg for best MP4 support; GIF is used as fallback).
 
-Camera coordinates (per dataset spec):
-- +X forward (car heading), +Y right, +Z up.
+## Assumptions
+- Depth files are `.npz`/`.npy` containing a numeric `(H,W,3+)` array where first three channels are `X,Y,Z` in meters (camera coordinates). The code tolerates extra channels (e.g., confidence).  
+- `bboxes_light.csv` rows are frame-identified and give valid pixel bbox coordinates in the RGB image frame. The reader is tolerant of common column-name variants.  
+- Filenames follow indexable patterns (e.g., `depth000123.npz`, `left000123.png`) — the loader handles common off-by-one and padded formats.  
+- Some pixels are invalid (`0`/`NaN`); sampling a small patch and averaging recovers robust points. Increase `PATCH` in `trajectory.py` if many invalid centers occur.  
+- No camera intrinsics are required because provided point clouds already encode 3D coordinates in camera frame.
 
-## Method (Part A)
-1. Traffic-light pixel: use the bbox center (u, v) from CSV per frame.
-2. 3D sampling: read (X, Y, Z) near (u, v) in the corresponding xyz frame using a small patch average to reduce noise.
-3. Car-ground coordinates: map camera (X, Y, Z) to car-ground (x, y) (we use x = -X, y = Y).
-4. Ground frame: rotate the sequence so the initial car→light vector aligns with +X. The traffic-light ground location is set as the origin (0,0) and plotted as a large red "x".
-5. Save BEV: static plot trajectory.png and optional animation trajectory.mp4 or trajectory.gif.
+## Results (example from run)
+- **CSV frames**: 299  
+- **Depth files found**: 299  
+- **Valid frames used**: 295 → produced `trajectory.png` (static BEV).  
+- **Animation**: `trajectory.mp4` produced (imageio/ffmpeg may resize frames to satisfy codec macro-block requirements — harmless).  
+- **Files produced**:  
+  - `trajectory.png` — static BEV plot  
+  - `trajectory.mp4` — animated BEV (if `--animate` used and ffmpeg available)  
+  - `trajectory_points.csv` — raw (frame → x,y) for valid frames  
+  - `trajectory_points_interpolated.csv` — linear interpolation across missing frames
 
-## Method (Part B, optional overlay)
-- Barrels: detect orange-ish blobs in RGB (HSV threshold); sample their 3D centers from the xyz frame and plot in BEV (clustered to reduce duplicates).
-- Golf cart: detect motion by frame differencing; sample 3D center and plot smoothed trajectory in BEV (EMA smoothing + outlier gating).
-
-## Usage
-Run from repo root:
-
-- Static PNG only:
-
-python trajectory.py
-
-
-- Animation (MP4 if ffmpeg available, else GIF fallback):
-
-python trajectory.py --animate --fps 8
-
-
-- Useful options:
-
---out NAME                 # output basename (NAME.png / NAME.mp4)
---patch R                  # depth sampling patch radius (default 2)
---golf-smooth-alpha A      # EMA alpha for golf cart smoothing (default 0.3)
---golf-max-jump D          # reject per-frame jumps > D meters (default 3.0)
-
-
-If you want MP4 and don't have ffmpeg:
-
-pip install imageio[ffmpeg]
-
-
-## Outputs
-- trajectory.png: BEV scatter/line of ego trajectory, traffic light origin (red x), barrels (orange), golf cart path (green).
-- trajectory.mp4 or trajectory.gif: animated BEV trajectory over time.
-
-## Assumptions & Notes
-- Some frames may have missing/invalid depth or unmatched filenames; these are skipped.
-- xyz arrays may have more than 3 channels (e.g., 4); we use the first three as X, Y, Z.
-- Simple detection methods (color thresholding and frame differencing) are used for clarity; they can be replaced with more robust models.
-- The traffic light origin is always included in the plot bounds and labeled.
+**Notes / caveats**
+- BEV accuracy depends on point-cloud coverage and bbox accuracy. If trajectory looks noisy, increase `PATCH`, inspect `debug_bbox_center.png`, or filter/interpolate points.  
+- Object detection uses simple color and motion heuristics (fast, not robust); replace with a learned detector/tracker for production-quality results.
